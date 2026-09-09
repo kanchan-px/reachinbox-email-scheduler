@@ -14,6 +14,9 @@ import senderRoutes from "./routes/sender.routes";
 import { requireAuth } from "./middleware/auth.middleware";
 
 const app = express();
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
 
 app.use(
   cors({
