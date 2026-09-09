@@ -16,6 +16,14 @@ interface ScheduleEmailData {
 export const createScheduledEmail = async (
   data: ScheduleEmailData
 ) => {
+  console.log("Creating scheduled email:", {
+    recipient: data.recipient,
+    scheduledAt: data.scheduledAt,
+    userId: data.userId,
+    senderId: data.senderId,
+  });
+
+  // 1. Create email in PostgreSQL
   const email = await prisma.email.create({
     data: {
       recipient: data.recipient,
@@ -31,21 +39,37 @@ export const createScheduledEmail = async (
     },
   });
 
-  try {
-  await indexEmail(email);
-} catch (error) {
-  console.error(
-    "Elasticsearch indexing failed:",
-    error
-  );
-}
+  console.log("Email created in database:", email.id);
 
+  // 2. Index in Elasticsearch
+  try {
+    await indexEmail(email);
+
+    console.log(
+      "Email indexed in Elasticsearch:",
+      email.id
+    );
+  } catch (error) {
+    console.error(
+      "Elasticsearch indexing failed:",
+      error
+    );
+  }
+
+  // 3. Calculate BullMQ delay
   const delay = Math.max(
     0,
     data.scheduledAt.getTime() - Date.now()
   );
 
-  await emailQueue.add(
+  console.log("Adding email job to BullMQ:", {
+    emailId: email.id,
+    delay,
+    scheduledAt: data.scheduledAt,
+  });
+
+  // 4. Add job to BullMQ
+  const job = await emailQueue.add(
     "send-email",
     {
       emailId: email.id,
@@ -58,9 +82,14 @@ export const createScheduledEmail = async (
     }
   );
 
+  console.log("EMAIL JOB ADDED SUCCESSFULLY:", {
+    jobId: job.id,
+    emailId: email.id,
+    delay,
+  });
+
   return email;
 };
-
 
 interface BulkScheduleEmailData {
   recipients: string[];
@@ -86,7 +115,8 @@ export const createBulkScheduledEmails = async (
       scheduledAt: data.scheduledAt,
       userId: data.userId,
       senderId: data.senderId,
-      minimumDelaySeconds: data.minimumDelaySeconds,
+      minimumDelaySeconds:
+        data.minimumDelaySeconds,
       hourlyLimit: data.hourlyLimit,
     });
 
