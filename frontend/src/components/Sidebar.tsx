@@ -18,8 +18,13 @@ const Sidebar = ({ user, scheduledCount, sentCount }: SidebarProps) => {
   const isSent = location.pathname === "/sent";
 
   const handleSlackConnect = () => {
-    window.location.href = `http://localhost:5000/api/slack/oauth?userId=${user.id}`;
-  };
+  const apiUrl =
+    import.meta.env.VITE_API_URL ||
+    "http://localhost:5000/api";
+
+  window.location.href =
+    `${apiUrl}/slack/oauth?userId=${user.id}`;
+};
 
   const handleLogout = async () => {
     try {

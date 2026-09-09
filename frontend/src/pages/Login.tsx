@@ -5,9 +5,13 @@ const Login = () => {
   const [password, setPassword] = useState("");
 
   const handleGoogleLogin = () => {
-    window.location.href =
-      "http://localhost:5000/api/auth/google";
-  };
+  const apiUrl =
+    import.meta.env.VITE_API_URL ||
+    "http://localhost:5000/api";
+
+  window.location.href =
+    `${apiUrl}/auth/google`;
+};
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
