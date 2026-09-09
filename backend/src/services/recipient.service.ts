@@ -9,14 +9,6 @@ export const parseRecipients = (content: string): string[] => {
   const emails: string[] = [];
 
   for (const record of records) {
-    // CSV can be:
-    // email
-    // test@gmail.com
-    //
-    // OR:
-    // name,email
-    //
-    // So we inspect every column.
     for (const value of record) {
       const email = String(value).trim();
 
@@ -26,7 +18,6 @@ export const parseRecipients = (content: string): string[] => {
     }
   }
 
-  // Remove duplicates
   return [...new Set(emails)];
 };
 
