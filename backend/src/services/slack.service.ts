@@ -24,46 +24,83 @@ export const exchangeSlackCode = async (
   code: string,
   userId: string
 ) => {
+  const redirectUri =
+    process.env.SLACK_REDIRECT_URI;
+
+  console.log("Slack OAuth token exchange:", {
+    userId,
+    redirectUri,
+    hasClientId:
+      !!process.env.SLACK_CLIENT_ID,
+    hasClientSecret:
+      !!process.env.SLACK_CLIENT_SECRET,
+    codeReceived: !!code,
+  });
+
   const response = await fetch(
     "https://slack.com/api/oauth.v2.access",
     {
       method: "POST",
+
       headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
+        "Content-Type":
+          "application/x-www-form-urlencoded",
       },
+
       body: new URLSearchParams({
-        client_id: process.env.SLACK_CLIENT_ID!,
-        client_secret: process.env.SLACK_CLIENT_SECRET!,
+        client_id:
+          process.env.SLACK_CLIENT_ID!,
+        client_secret:
+          process.env.SLACK_CLIENT_SECRET!,
         code,
-        redirect_uri: process.env.SLACK_REDIRECT_URI!,
+        redirect_uri: redirectUri!,
       }),
     }
   );
 
   const data = await response.json();
 
+  console.log("Slack OAuth response:", {
+    ok: data.ok,
+    error: data.error,
+    team: data.team?.name,
+    hasAccessToken: !!data.access_token,
+    hasWebhook:
+      !!data.incoming_webhook?.url,
+  });
+
   if (!data.ok) {
-    throw new Error(data.error || "Slack OAuth failed");
+    throw new Error(
+      `Slack OAuth error: ${
+        data.error || "Unknown Slack error"
+      }`
+    );
   }
 
   await prisma.slackConnection.upsert({
     where: {
       userId,
     },
+
     update: {
       accessToken: data.access_token,
       teamId: data.team?.id,
       teamName: data.team?.name,
-      channelId: data.incoming_webhook?.channel_id,
-      webhookUrl: data.incoming_webhook?.url,
+      channelId:
+        data.incoming_webhook?.channel_id,
+      webhookUrl:
+        data.incoming_webhook?.url,
     },
+
     create: {
       userId,
       accessToken: data.access_token,
       teamId: data.team?.id,
       teamName: data.team?.name,
-      channelId: data.incoming_webhook?.channel_id,
-      webhookUrl: data.incoming_webhook?.url,
+      channelId:
+        data.incoming_webhook?.channel_id,
+      webhookUrl:
+        data.incoming_webhook?.url,
     },
   });
 
