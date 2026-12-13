@@ -1,127 +1,80 @@
+import { Prisma } from "@prisma/client";
+import { env } from "../config/env";
 import prisma from "../config/prisma";
-import { emailQueue } from "../queues/email.queue";
-import { indexEmail } from "./elasticsearch.service";
+import { enqueueEmails } from "../queues/email.queue";
+import { HttpError } from "../utils/http-error";
+import { indexEmails } from "./elasticsearch.service";
 
-interface ScheduleEmailData {
-  recipient: string;
-  subject: string;
-  body: string;
-  scheduledAt: Date;
+export interface ScheduleRequest {
   userId: string;
   senderId: string;
-  minimumDelaySeconds?: number;
-  hourlyLimit?: number;
-}
-
-export const createScheduledEmail = async (
-  data: ScheduleEmailData
-) => {
-  console.log("Creating scheduled email:", {
-    recipient: data.recipient,
-    scheduledAt: data.scheduledAt,
-    userId: data.userId,
-    senderId: data.senderId,
-  });
-
-  // 1. Create email in PostgreSQL
-  const email = await prisma.email.create({
-    data: {
-      recipient: data.recipient,
-      subject: data.subject,
-      body: data.body,
-      scheduledAt: data.scheduledAt,
-      userId: data.userId,
-      senderId: data.senderId,
-      minimumDelaySeconds:
-        data.minimumDelaySeconds ?? 0,
-      hourlyLimit:
-        data.hourlyLimit ?? 100,
-    },
-  });
-
-  console.log("Email created in database:", email.id);
-
-  // 2. Index in Elasticsearch
-  try {
-    await indexEmail(email);
-
-    console.log(
-      "Email indexed in Elasticsearch:",
-      email.id
-    );
-  } catch (error) {
-    console.error(
-      "Elasticsearch indexing failed:",
-      error
-    );
-  }
-
-  // 3. Calculate BullMQ delay
-  const delay = Math.max(
-    0,
-    data.scheduledAt.getTime() - Date.now()
-  );
-
-  console.log("Adding email job to BullMQ:", {
-    emailId: email.id,
-    delay,
-    scheduledAt: data.scheduledAt,
-  });
-
-  // 4. Add job to BullMQ
-  const job = await emailQueue.add(
-    "send-email",
-    {
-      emailId: email.id,
-    },
-    {
-      delay,
-      jobId: email.id,
-      removeOnComplete: false,
-      removeOnFail: false,
-    }
-  );
-
-  console.log("EMAIL JOB ADDED SUCCESSFULLY:", {
-    jobId: job.id,
-    emailId: email.id,
-    delay,
-  });
-
-  return email;
-};
-
-interface BulkScheduleEmailData {
   recipients: string[];
   subject: string;
   body: string;
-  scheduledAt: Date;
-  userId: string;
-  senderId: string;
-  minimumDelaySeconds?: number;
-  hourlyLimit?: number;
+  startAt: Date;
+  delaySeconds: number;
+  hourlyLimit: number;
+  idempotencyKey?: string;
 }
 
-export const createBulkScheduledEmails = async (
-  data: BulkScheduleEmailData
-) => {
-  const emails = [];
+const findBatch = (userId: string, idempotencyKey: string) =>
+  prisma.batch.findUnique({
+    where: { userId_idempotencyKey: { userId, idempotencyKey } },
+    include: { emails: true },
+  });
 
-  for (const recipient of data.recipients) {
-    const email = await createScheduledEmail({
-      recipient,
-      subject: data.subject,
-      body: data.body,
-      scheduledAt: data.scheduledAt,
-      userId: data.userId,
-      senderId: data.senderId,
-      minimumDelaySeconds:
-        data.minimumDelaySeconds,
-      hourlyLimit: data.hourlyLimit,
-    });
+/** A repeated request: return the original emails and make sure they are queued. */
+const replay = async (emails: { id: string; scheduledAt: Date; status: string }[]) => {
+  await enqueueEmails(emails.filter((email) => email.status === "SCHEDULED"));
+  return { count: emails.length, duplicate: true };
+};
 
-    emails.push(email);
+export const scheduleEmails = async (request: ScheduleRequest) => {
+  const { userId, senderId, idempotencyKey } = request;
+
+  const sender = await prisma.sender.findFirst({ where: { id: senderId, userId } });
+  if (!sender) throw new HttpError(404, "Sender not found");
+
+  if (idempotencyKey) {
+    const existing = await findBatch(userId, idempotencyKey);
+    if (existing) return replay(existing.emails);
   }
 
-  return emails;
+  // The server's settings are the floor and ceiling; the form can only be stricter.
+  const gapMs = Math.max(request.delaySeconds * 1000, env.rateLimit.minDelayMs);
+  const hourlyLimit = Math.min(request.hourlyLimit, env.rateLimit.maxPerHourPerSender);
+  const startAt = Math.max(request.startAt.getTime(), Date.now());
+
+  let emails;
+  try {
+    emails = await prisma.$transaction(async (tx) => {
+      const batch = await tx.batch.create({ data: { userId, idempotencyKey } });
+      return tx.email.createManyAndReturn({
+        data: request.recipients.map((recipient, index) => ({
+          userId,
+          senderId,
+          batchId: batch.id,
+          recipient,
+          subject: request.subject,
+          body: request.body,
+          scheduledAt: new Date(startAt + index * gapMs),
+          minimumDelaySeconds: request.delaySeconds,
+          hourlyLimit,
+        })),
+      });
+    }, { timeout: 30_000 });
+  } catch (error) {
+    // Two identical requests raced: the unique key let only one of them win.
+    if (idempotencyKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const existing = await findBatch(userId, idempotencyKey);
+      if (existing) return replay(existing.emails);
+    }
+    throw error;
+  }
+
+  // If this fails, the rows are still saved: startup recovery queues them.
+  await enqueueEmails(emails);
+  await indexEmails(emails);
+
+  return { count: emails.length, duplicate: false };
 };

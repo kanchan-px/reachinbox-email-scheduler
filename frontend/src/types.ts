@@ -1,6 +1,5 @@
 export interface User {
   id: string;
-  googleId: string;
   name: string;
   email: string;
   avatar: string | null;
@@ -13,14 +12,25 @@ export interface Email {
   body: string;
   scheduledAt: string;
   sentAt: string | null;
-  status: "SCHEDULED" | "PROCESSING" | "SENT" | "FAILED";
-  attempts: number;
-  messageId: string | null;
-  error: string | null;
-  minimumDelaySeconds: number;
-  hourlyLimit: number;
-  createdAt: string;
   updatedAt: string;
-  userId: string;
-  senderId: string;
+  status: "SCHEDULED" | "PROCESSING" | "SENT" | "FAILED";
+  error: string | null;
+  previewUrl: string | null;
 }
+
+export interface Sender {
+  id: string;
+  email: string;
+}
+
+export interface Counts {
+  scheduled: number;
+  sent: number;
+}
+
+export interface SlackStatus {
+  connected: boolean;
+  teamName: string | null;
+}
+
+export type View = "scheduled" | "sent";

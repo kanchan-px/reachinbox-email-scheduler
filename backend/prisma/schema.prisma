@@ -17,12 +17,15 @@ model User {
 
   emails           Email[]
   senders          Sender[]
+  batches          Batch[]
   slackConnection  SlackConnection?
 }
 
 model Sender {
   id        String   @id @default(cuid())
   email     String
+  smtpHost  String?
+  smtpPort  Int?
   smtpUser  String
   smtpPass  String
   createdAt DateTime @default(now())
@@ -46,7 +49,12 @@ model Email {
   attempts    Int         @default(0)
   messageId   String?
   error       String?
-  
+  previewUrl  String?
+
+  // Set immediately before talking to SMTP. If a crash leaves it set, we cannot
+  // know whether the message left, so it is never sent again automatically.
+  sendingStartedAt DateTime?
+
   minimumDelaySeconds Int @default(0)
   hourlyLimit         Int @default(100)
 
@@ -55,12 +63,29 @@ model Email {
 
   userId   String
   senderId String
+  batchId  String?
 
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   sender Sender @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  batch  Batch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
-  @@index([scheduledAt])
+  @@index([status, scheduledAt])
+  @@index([batchId])
+}
+
+// One "Schedule" click. The unique key stops a retried or double-clicked
+// request from creating the same emails twice.
+model Batch {
+  id             String   @id @default(cuid())
+  idempotencyKey String?
+  createdAt      DateTime @default(now())
+
+  userId String
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emails Email[]
+
+  @@unique([userId, idempotencyKey])
 }
 
 model SlackConnection {

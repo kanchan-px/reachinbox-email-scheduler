@@ -1,16 +1,7 @@
 import IORedis from "ioredis";
+import { env } from "./env";
 
-const redisUrl = process.env.REDIS_URL;
-
-const redis = redisUrl
-  ? new IORedis(redisUrl, {
-      maxRetriesPerRequest: null,
-    })
-  : new IORedis({
-      host: process.env.REDIS_HOST || "localhost",
-      port:
-        Number(process.env.REDIS_PORT) || 6379,
-      maxRetriesPerRequest: null,
-    });
+// BullMQ requires maxRetriesPerRequest: null on worker connections.
+const redis = new IORedis(env.redisUrl, { maxRetriesPerRequest: null });
 
 export default redis;

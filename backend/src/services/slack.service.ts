@@ -1,161 +1,86 @@
+import { randomBytes } from "crypto";
+import { env } from "../config/env";
 import prisma from "../config/prisma";
+import redis from "../config/redis";
+import { HttpError } from "../utils/http-error";
 
-export const getSlackAuthorizationUrl = (state: string) => {
-  const clientId = process.env.SLACK_CLIENT_ID;
+const stateKey = (state: string) => `slack-oauth-state:${state}`;
 
-  const redirectUri = encodeURIComponent(
-    process.env.SLACK_REDIRECT_URI!
-  );
+export const getSlackAuthorizationUrl = async (userId: string) => {
+  if (!env.slack.clientId || !env.slack.redirectUri) {
+    throw new HttpError(503, "Slack is not configured on the server");
+  }
+  // The state is random and single-use; the user id stays on the server.
+  const state = randomBytes(24).toString("hex");
+  await redis.set(stateKey(state), userId, "EX", 600);
 
-  const scopes = encodeURIComponent(
-    "chat:write,incoming-webhook"
-  );
-
-  return (
-    `https://slack.com/oauth/v2/authorize` +
-    `?client_id=${clientId}` +
-    `&scope=${scopes}` +
-    `&redirect_uri=${redirectUri}` +
-    `&state=${state}`
-  );
+  const params = new URLSearchParams({
+    client_id: env.slack.clientId,
+    scope: "incoming-webhook",
+    redirect_uri: env.slack.redirectUri,
+    state,
+  });
+  return `https://slack.com/oauth/v2/authorize?${params}`;
 };
 
-export const exchangeSlackCode = async (
-  code: string,
-  userId: string
-) => {
-  const redirectUri =
-    process.env.SLACK_REDIRECT_URI;
+export const consumeSlackState = (state: string) => redis.getdel(stateKey(state));
 
-  console.log("Slack OAuth token exchange:", {
-    userId,
-    redirectUri,
-    hasClientId:
-      !!process.env.SLACK_CLIENT_ID,
-    hasClientSecret:
-      !!process.env.SLACK_CLIENT_SECRET,
-    codeReceived: !!code,
+export const exchangeSlackCode = async (code: string, userId: string) => {
+  const response = await fetch("https://slack.com/api/oauth.v2.access", {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: env.slack.clientId,
+      client_secret: env.slack.clientSecret,
+      code,
+      redirect_uri: env.slack.redirectUri,
+    }),
+    signal: AbortSignal.timeout(10_000),
   });
-
-  const response = await fetch(
-    "https://slack.com/api/oauth.v2.access",
-    {
-      method: "POST",
-
-      headers: {
-        "Content-Type":
-          "application/x-www-form-urlencoded",
-      },
-
-      body: new URLSearchParams({
-        client_id:
-          process.env.SLACK_CLIENT_ID!,
-        client_secret:
-          process.env.SLACK_CLIENT_SECRET!,
-        code,
-        redirect_uri: redirectUri!,
-      }),
-    }
-  );
-
-  const data = await response.json();
-
-  console.log("Slack OAuth response:", {
-    ok: data.ok,
-    error: data.error,
-    team: data.team?.name,
-    hasAccessToken: !!data.access_token,
-    hasWebhook:
-      !!data.incoming_webhook?.url,
-  });
-
-  if (!data.ok) {
-    throw new Error(
-      `Slack OAuth error: ${
-        data.error || "Unknown Slack error"
-      }`
-    );
+  const data: any = await response.json();
+  if (!data.ok || !data.incoming_webhook?.url) {
+    throw new Error(`Slack OAuth error: ${data.error || "no webhook returned"}`);
   }
 
+  const values = {
+    accessToken: data.access_token,
+    teamId: data.team?.id,
+    teamName: data.team?.name,
+    channelId: data.incoming_webhook.channel_id,
+    webhookUrl: data.incoming_webhook.url,
+  };
   await prisma.slackConnection.upsert({
-    where: {
-      userId,
-    },
-
-    update: {
-      accessToken: data.access_token,
-      teamId: data.team?.id,
-      teamName: data.team?.name,
-      channelId:
-        data.incoming_webhook?.channel_id,
-      webhookUrl:
-        data.incoming_webhook?.url,
-    },
-
-    create: {
-      userId,
-      accessToken: data.access_token,
-      teamId: data.team?.id,
-      teamName: data.team?.name,
-      channelId:
-        data.incoming_webhook?.channel_id,
-      webhookUrl:
-        data.incoming_webhook?.url,
-    },
+    where: { userId },
+    update: values,
+    create: { userId, ...values },
   });
-
-  return data;
 };
 
-export const sendSlackNotification = async (
-  userId: string,
-  message: string
-) => {
-  const connection = await prisma.slackConnection.findUnique({
-    where: {
-      userId,
-    },
-  });
+export const getSlackStatus = async (userId: string) => {
+  const connection = await prisma.slackConnection.findUnique({ where: { userId } });
+  return { connected: Boolean(connection), teamName: connection?.teamName ?? null };
+};
 
-  if (!connection) {
-    console.log(
-      `Slack is not connected for user ${userId}`
-    );
-    return;
-  }
+export const disconnectSlack = (userId: string) =>
+  prisma.slackConnection.deleteMany({ where: { userId } });
 
-  if (!connection.webhookUrl) {
-    console.log(
-      `Slack webhook is not configured for user ${userId}`
-    );
-    return;
-  }
-
+/** Returns true only if Slack actually accepted the message. Never throws. */
+export const sendSlackNotification = async (userId: string, text: string): Promise<boolean> => {
   try {
-    const response = await fetch(
-      connection.webhookUrl,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          text: message,
-        }),
-      }
-    );
+    const connection = await prisma.slackConnection.findUnique({ where: { userId } });
+    if (!connection?.webhookUrl) return false;
 
-    if (!response.ok) {
-      throw new Error(
-        `Slack webhook failed: ${response.status}`
-      );
-    }
+    const response = await fetch(connection.webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(5000),
+    });
 
-    console.log("Slack notification sent successfully");
+    // 404/410 mean the webhook was revoked inside Slack: show as disconnected.
+    if (response.status === 404 || response.status === 410) await disconnectSlack(userId);
+    return response.ok;
   } catch (error) {
-    console.error(
-      "Failed to send Slack notification:",
-      error
-    );
+    console.error("Slack notification failed:", (error as Error).message);
+    return false;
   }
 };

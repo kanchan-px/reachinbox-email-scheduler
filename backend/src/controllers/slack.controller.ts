@@ -1,103 +1,44 @@
 import { Request, Response } from "express";
-
+import { env } from "../config/env";
+import { currentUserId } from "../middleware/auth.middleware";
 import {
-  getSlackAuthorizationUrl,
+  consumeSlackState,
+  disconnectSlack,
   exchangeSlackCode,
+  getSlackAuthorizationUrl,
+  getSlackStatus,
 } from "../services/slack.service";
 
-export const startSlackOAuth = (
-  req: Request,
-  res: Response
-) => {
+export const startSlackOAuth = async (req: Request, res: Response) => {
+  res.redirect(await getSlackAuthorizationUrl(currentUserId(req)));
+};
+
+export const slackOAuthCallback = async (req: Request, res: Response) => {
+  const done = (result: "success" | "failed") =>
+    res.redirect(`${env.frontendUrl}/dashboard?slack=${result}`);
+
   try {
-    const userId = req.query.userId as string;
+    const { code, state } = req.query;
+    if (typeof code !== "string" || typeof state !== "string") return done("failed");
 
-    if (!userId) {
-      return res.status(400).json({
-        message: "userId is required",
-      });
-    }
+    const userId = await consumeSlackState(state);
+    // If this browser is logged in, it must be the user who started the flow.
+    // (The cookie can be absent when Slack redirects to a separate HTTPS tunnel.)
+    if (!userId || (req.user && currentUserId(req) !== userId)) return done("failed");
 
-    const state = userId;
-
-    const url = getSlackAuthorizationUrl(state);
-
-    console.log("Starting Slack OAuth");
-    console.log("User ID:", userId);
-    console.log(
-      "Slack redirect URI:",
-      process.env.SLACK_REDIRECT_URI
-    );
-
-    return res.redirect(url);
+    await exchangeSlackCode(code, userId);
+    return done("success");
   } catch (error) {
-    console.error(
-      "Failed to start Slack OAuth:",
-      error
-    );
-
-    return res.status(500).json({
-      message: "Unable to start Slack OAuth",
-    });
+    console.error("Slack OAuth callback failed:", (error as Error).message);
+    return done("failed");
   }
 };
 
-export const slackOAuthCallback = async (
-  req: Request,
-  res: Response
-) => {
-  try {
-    const { code, state, error } = req.query;
+export const slackStatus = async (req: Request, res: Response) => {
+  res.json(await getSlackStatus(currentUserId(req)));
+};
 
-    console.log("Slack OAuth callback received");
-
-    if (error) {
-      console.error(
-        "Slack returned OAuth error:",
-        error
-      );
-
-      return res.redirect(
-        `${process.env.FRONTEND_URL}/dashboard?slack=failed`
-      );
-    }
-
-    if (!code || !state) {
-      console.error(
-        "Missing Slack OAuth parameters:",
-        {
-          code: !!code,
-          state: !!state,
-        }
-      );
-
-      return res.redirect(
-        `${process.env.FRONTEND_URL}/dashboard?slack=failed`
-      );
-    }
-
-    console.log("Exchanging Slack OAuth code...");
-
-    await exchangeSlackCode(
-      code as string,
-      state as string
-    );
-
-    console.log(
-      "Slack connected successfully"
-    );
-
-    return res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard?slack=success`
-    );
-  } catch (error) {
-    console.error(
-      "SLACK OAUTH CALLBACK ERROR:",
-      error
-    );
-
-    return res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard?slack=failed`
-    );
-  }
+export const slackDisconnect = async (req: Request, res: Response) => {
+  await disconnectSlack(currentUserId(req));
+  res.json({ connected: false });
 };

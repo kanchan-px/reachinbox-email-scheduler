@@ -1,87 +1,48 @@
-import { useEffect, useState } from "react";
-import { Outlet, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import Sidebar from "./Sidebar";
 import api from "../api";
-import type { User } from "../types";
+import { usePolling } from "../hooks/usePolling";
+import type { Counts, User } from "../types";
+import Header from "./Header";
+import Sidebar from "./Sidebar";
 
 const DashboardLayout = () => {
   const [user, setUser] = useState<User | null>(null);
-
-  const [scheduledCount, setScheduledCount] = useState(0);
-  const [sentCount, setSentCount] = useState(0);
-
-  const [loading, setLoading] = useState(true);
-
+  const [counts, setCounts] = useState<Counts>({ scheduled: 0, sent: 0 });
+  const [params] = useSearchParams();
   const navigate = useNavigate();
+  const slack = params.get("slack");
+  const { pathname } = useLocation();
 
   useEffect(() => {
-    const fetchDashboardData = async () => {
-      try {
-        const userResponse = await api.get("/auth/me");
-
-        const currentUser = userResponse.data.user;
-
-        setUser(currentUser);
-
-        const [scheduledResponse, sentResponse] =
-          await Promise.all([
-            api.get(
-              `/emails/scheduled/${currentUser.id}`
-            ),
-            api.get(
-              `/emails/sent/${currentUser.id}`
-            ),
-          ]);
-
-        setScheduledCount(
-          scheduledResponse.data.count
-        );
-
-        setSentCount(
-          sentResponse.data.count
-        );
-      } catch (error) {
-        console.error(
-          "Failed to load dashboard:",
-          error
-        );
-
-        navigate("/");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchDashboardData();
+    api
+      .get<{ user: User }>("/auth/me")
+      .then((r) => setUser(r.data.user))
+      .catch(() => navigate("/"));
   }, [navigate]);
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-gray-500">
-        Loading...
-      </div>
-    );
-  }
+  const loadCounts = useCallback(() => {
+    api.get<Counts>("/emails/counts").then((r) => setCounts(r.data)).catch(() => {});
+  }, []);
+  usePolling(loadCounts);
+  useEffect(loadCounts, [loadCounts, pathname]); // refresh right after composing
 
   if (!user) {
-    return null;
+    return <div className="min-h-screen flex items-center justify-center text-sm text-gray-500">Loading...</div>;
   }
 
   return (
-    <div className="min-h-screen bg-white flex">
-      <Sidebar
-        user={user}
-        scheduledCount={scheduledCount}
-        sentCount={sentCount}
-      />
-
+    <div className="min-h-screen flex">
+      <Sidebar counts={counts} />
       <main className="flex-1 min-w-0">
-        <Outlet
-          context={{
-            user,
-          }}
-        />
+        <Header user={user} />
+        {slack && (
+          <p className={`px-6 py-2 text-xs ${slack === "success" ? "text-green-600" : "text-red-500"}`}>
+            {slack === "success" ? "Slack connected." : "Slack connection failed. Please try again."}
+          </p>
+        )}
+        <Outlet />
       </main>
     </div>
   );

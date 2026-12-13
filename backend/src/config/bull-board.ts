@@ -5,13 +5,11 @@ import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { emailQueue } from "../queues/email.queue";
 
 const serverAdapter = new ExpressAdapter();
-
 serverAdapter.setBasePath("/admin/queues");
 
 createBullBoard({
-  queues: [
-    new BullMQAdapter(emailQueue),
-  ],
+  // Read-only: a viewer must not be able to delete or retry other users' jobs.
+  queues: [new BullMQAdapter(emailQueue, { readOnlyMode: true })],
   serverAdapter,
 });
 

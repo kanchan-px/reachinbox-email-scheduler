@@ -5,11 +5,10 @@ import {
 } from "react-router-dom";
 
 import Login from "./pages/Login";
-import Scheduled from "./pages/Scheduled";
-import Sent from "./pages/Sent";
 import Compose from "./pages/Compose";
 import EmailDetail from "./pages/EmailDetail";
 import DashboardLayout from "./components/DashboardLayout";
+import EmailList from "./components/EmailList";
 
 function App() {
   return (
@@ -20,12 +19,12 @@ function App() {
         <Route element={<DashboardLayout />}>
           <Route
             path="/dashboard"
-            element={<Scheduled />}
+            element={<EmailList key="scheduled" view="scheduled" />}
           />
 
           <Route
             path="/sent"
-            element={<Sent />}
+            element={<EmailList key="sent" view="sent" />}
           />
 
           <Route

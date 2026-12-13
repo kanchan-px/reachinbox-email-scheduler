@@ -15,6 +15,9 @@ services:
 
   redis:
     image: redis:7
+    # Append-only file: queued jobs survive a Redis crash (at most ~1s lost).
+    # noeviction: Redis must never silently drop job data when memory is full.
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
     container_name: reachinbox-redis
     restart: unless-stopped
     ports:

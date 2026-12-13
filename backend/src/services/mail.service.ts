@@ -1,57 +1,58 @@
-import nodemailer from "nodemailer";
+import nodemailer, { Transporter } from "nodemailer";
+import type { Sender } from "@prisma/client";
+import { env } from "../config/env";
 
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT) || 587,
-  secure:
-    process.env.SMTP_SECURE === "true",
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
-  },
-});
+// One transporter (connection settings) per sender, rebuilt if credentials change.
+const transporters = new Map<string, Transporter>();
 
-interface SendEmailData {
-  recipient: string;
-  subject: string;
-  body: string;
-}
+const transporterFor = (sender: Sender) => {
+  const host = sender.smtpHost || env.smtp.host;
+  const port = sender.smtpPort || env.smtp.port;
+  const cacheKey = [sender.id, host, port, sender.smtpUser, sender.smtpPass].join("|");
 
-export const sendEmail = async ({
-  recipient,
-  subject,
-  body,
-}: SendEmailData) => {
-  console.log("SMTP configuration:", {
-    host: process.env.SMTP_HOST,
-    port: process.env.SMTP_PORT,
-    secure: process.env.SMTP_SECURE,
-    user: process.env.SMTP_USER,
+  let transporter = transporters.get(cacheKey);
+  if (!transporter) {
+    transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465 || env.smtp.secure,
+      auth: { user: sender.smtpUser, pass: sender.smtpPass },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000,
+    });
+    transporters.set(cacheKey, transporter);
+  }
+  return transporter;
+};
+
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export const sendEmail = async (
+  sender: Sender,
+  message: { id: string; recipient: string; subject: string; body: string }
+) => {
+  const info = await transporterFor(sender).sendMail({
+    from: sender.email,
+    to: message.recipient,
+    subject: message.subject,
+    text: message.body,
+    html: `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>`,
+    // Stable per email, so a duplicate would be recognisable downstream.
+    messageId: `<${message.id}@reachinbox-scheduler>`,
   });
 
-  try {
-    // Verify SMTP connection before sending
-    await transporter.verify();
+  return { messageId: info.messageId, previewUrl: nodemailer.getTestMessageUrl(info) || null };
+};
 
-    console.log("SMTP connection verified successfully");
-
-    const info = await transporter.sendMail({
-      from: process.env.SMTP_USER,
-      to: recipient,
-      subject,
-      text: body,
-      html: `<p>${body.replace(/\n/g, "<br>")}</p>`,
-    });
-
-    console.log("Email sent through SMTP:", {
-      messageId: info.messageId,
-      response: info.response,
-    });
-
-    return info;
-  } catch (error) {
-    console.error("SMTP EMAIL ERROR:", error);
-
-    throw error;
-  }
+/**
+ * True only when the server certainly did NOT accept the message, so sending
+ * again cannot create a duplicate. A timeout after the data was sent is
+ * ambiguous and is deliberately not retried.
+ */
+export const isSafeToRetry = (error: any): boolean => {
+  if (error?.responseCode >= 400 && error.responseCode < 500) return true;
+  if (error?.responseCode) return false;
+  return error?.command === "CONN" || ["EDNS", "ECONNREFUSED"].includes(error?.code);
 };

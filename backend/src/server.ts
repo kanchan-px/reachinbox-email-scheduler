@@ -1,29 +1,38 @@
-import "dotenv/config";
-
+import { env } from "./config/env";
 import app from "./app";
-import "./queues/email.worker";
+import prisma from "./config/prisma";
+import redis from "./config/redis";
+import { emailQueue } from "./queues/email.queue";
+import { startEmailWorker } from "./queues/email.worker";
+import { ensureEmailIndex } from "./services/elasticsearch.service";
+import { recoverPendingEmails } from "./services/recovery.service";
 
-import { createEmailIndex } from "./services/elasticsearch.service";
+const start = async () => {
+  // Search is optional at boot: sending must work even if Elasticsearch is down.
+  await ensureEmailIndex().catch((error) =>
+    console.warn("Elasticsearch unavailable, search is disabled for now:", error.message)
+  );
+  await recoverPendingEmails();
 
-const PORT = process.env.PORT || 5000;
+  const worker = env.worker.enabled ? startEmailWorker() : undefined;
+  const server = app.listen(env.port, () =>
+    console.log(`Server running on http://localhost:${env.port}`)
+  );
 
-const startServer = async () => {
-  try {
-    await createEmailIndex();
-
-    app.listen(PORT, () => {
-      console.log(
-        `Server running on http://localhost:${PORT}`
-      );
-    });
-  } catch (error) {
-    console.error(
-      "Failed to start server:",
-      error
-    );
-
-    process.exit(1);
-  }
+  const shutdown = async () => {
+    console.log("Shutting down: finishing jobs in progress...");
+    server.close();
+    await worker?.close();
+    await emailQueue.close();
+    await prisma.$disconnect();
+    redis.disconnect();
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 };
 
-startServer();
+start().catch((error) => {
+  console.error("Failed to start server:", error);
+  process.exit(1);
+});

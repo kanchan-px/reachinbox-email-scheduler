@@ -1,94 +1,54 @@
 import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 
+import { env } from "./env";
 import prisma from "./prisma";
+import { ensureDefaultSender } from "../services/sender.service";
 
 passport.use(
   new GoogleStrategy(
     {
-      clientID: process.env.GOOGLE_CLIENT_ID!,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
-      callbackURL: process.env.GOOGLE_CALLBACK_URL!,
+      clientID: env.google.clientId,
+      clientSecret: env.google.clientSecret,
+      callbackURL: env.google.callbackUrl,
+      // Random value round-tripped through Google to block login CSRF.
+      state: true,
     },
-
     async (_accessToken, _refreshToken, profile, done) => {
       try {
-        const googleId = profile.id;
-
         const email = profile.emails?.[0]?.value;
+        if (!email) return done(new Error("Google account email not available"));
 
-        if (!email) {
-          return done(
-            new Error("Google account email not available")
-          );
-        }
-
-        const name = profile.displayName || "Google User";
-
-        const avatar = profile.photos?.[0]?.value || null;
+        const data = {
+          email,
+          name: profile.displayName || "Google User",
+          avatar: profile.photos?.[0]?.value ?? null,
+        };
 
         const user = await prisma.user.upsert({
-          where: {
-            googleId,
-          },
-
-          update: {
-            name,
-            email,
-            avatar,
-          },
-
-          create: {
-            googleId,
-            name,
-            email,
-            avatar,
-          },
+          where: { googleId: profile.id },
+          update: data,
+          create: { googleId: profile.id, ...data },
         });
 
-        // Create sender automatically if it doesn't exist
-        await prisma.sender.upsert({
-          where: {
-            userId_email: {
-              userId: user.id,
-              email: process.env.SMTP_USER!,
-            },
-          },
-
-          update: {
-            smtpUser: process.env.SMTP_USER!,
-            smtpPass: process.env.SMTP_PASS!,
-          },
-
-          create: {
-            email: process.env.SMTP_USER!,
-            smtpUser: process.env.SMTP_USER!,
-            smtpPass: process.env.SMTP_PASS!,
-            userId: user.id,
-          },
-        });
+        // A sender problem must not stop someone from logging in.
+        await ensureDefaultSender(user.id).catch((error) =>
+          console.error("Could not create a default sender:", error.message)
+        );
 
         return done(null, user);
       } catch (error) {
-        return done(error);
+        return done(error as Error);
       }
     }
   )
 );
 
-passport.serializeUser((user: any, done) => {
-  done(null, user.id);
-});
+passport.serializeUser((user, done) => done(null, (user as { id: string }).id));
 
 passport.deserializeUser(async (id: string, done) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: {
-        id,
-      },
-    });
-
-    done(null, user);
+    done(null, await prisma.user.findUnique({ where: { id } }));
   } catch (error) {
     done(error);
   }

@@ -1,10 +1,12 @@
 import { Client } from "@elastic/elasticsearch";
+import { env } from "./env";
 
 const elasticsearch = new Client({
-  node: process.env.ELASTICSEARCH_URL,
-  auth: {
-    apiKey: process.env.ELASTICSEARCH_API_KEY!,
-  },
+  node: env.elasticsearch.url,
+  ...(env.elasticsearch.apiKey ? { auth: { apiKey: env.elasticsearch.apiKey } } : {}),
+  // Search is secondary: fail fast so a slow cluster never stalls sending.
+  requestTimeout: 3000,
+  maxRetries: 1,
 });
 
 export default elasticsearch;

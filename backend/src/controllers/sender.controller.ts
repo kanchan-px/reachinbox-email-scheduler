@@ -1,36 +1,21 @@
 import { Request, Response } from "express";
-import prisma from "../config/prisma";
+import { z } from "zod";
+import { currentUserId } from "../middleware/auth.middleware";
+import { createSender, listSenders } from "../services/sender.service";
 
-export const getMySender = async (
-  req: Request,
-  res: Response
-) => {
-  try {
-    const userId = req.params.userId as string;
+const senderSchema = z.object({
+  email: z.string().email().optional(),
+  smtpHost: z.string().min(1).optional(),
+  smtpPort: z.coerce.number().int().min(1).max(65535).optional(),
+  smtpUser: z.string().min(1).optional(),
+  smtpPass: z.string().min(1).optional(),
+});
 
-    const sender = await prisma.sender.findFirst({
-      where: {
-        userId,
-      },
-    });
+export const getSenders = async (req: Request, res: Response) => {
+  res.json({ senders: await listSenders(currentUserId(req)) });
+};
 
-    if (!sender) {
-      return res.status(404).json({
-        message: "Sender not found",
-      });
-    }
-
-    return res.status(200).json({
-      sender: {
-        id: sender.id,
-        email: sender.email,
-      },
-    });
-  } catch (error) {
-    console.error("Failed to fetch sender:", error);
-
-    return res.status(500).json({
-      message: "Failed to fetch sender",
-    });
-  }
+export const addSender = async (req: Request, res: Response) => {
+  const input = senderSchema.parse(req.body ?? {});
+  res.status(201).json({ sender: await createSender(currentUserId(req), input) });
 };

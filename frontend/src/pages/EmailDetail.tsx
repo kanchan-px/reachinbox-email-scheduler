@@ -141,6 +141,17 @@ const EmailDetail = () => {
           </div>
         </div>
 
+        {email.previewUrl && (
+          <a
+            href={email.previewUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-7 inline-block text-[12px] text-green-600 underline"
+          >
+            View in Ethereal
+          </a>
+        )}
+
         {email.error && (
           <div className="mt-7 rounded-[10px] bg-red-50 px-4 py-3">
             <p className="text-[11px] text-red-500">

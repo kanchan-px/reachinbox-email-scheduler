@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { getMySender } from "../controllers/sender.controller";
+import { addSender, getSenders } from "../controllers/sender.controller";
 
 const router = Router();
-
-router.get("/:userId", getMySender);
+router.get("/", getSenders);
+router.post("/", addSender);
 
 export default router;
